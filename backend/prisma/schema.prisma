@@ -1,0 +1,335 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+
+// Business/Tenant model
+model Business {
+  id           String   @id @default(cuid())
+  name         String
+  slug         String   @unique // For subdomain
+  email        String
+  phone        String?
+  address      String?
+  logo         String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  users                    User[]
+  clients                  Client[]
+  services                 Service[]
+  appointments             Appointment[]
+  blockedSlots             BlockedSlot[]
+  settings                 Settings?
+  workPeriods              WorkPeriod[]
+  whatsappPhone            WhatsAppBusinessPhone?
+  whatsappConversations    WhatsAppConversation[]
+  roleFeatures             RoleFeature[]
+
+  @@map("businesses")
+}
+
+model User {
+  id                    String    @id @default(cuid())
+  email                 String    @unique
+  password              String
+  name                  String
+  role                  Role      @default(RECEPTIONIST)
+  phone                 String?
+  failedLoginAttempts   Int       @default(0)
+  lockedUntil           DateTime?
+  isActive              Boolean   @default(true)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  businessId            String
+
+  business             Business                @relation(fields: [businessId], references: [id])
+  appointments         Appointment[]           @relation("AssignedDoctor")
+  createdAppointments  Appointment[]           @relation("CreatedByStaff")
+  refreshTokens        RefreshToken[]
+
+  @@index([businessId])
+  @@index([role])
+  @@map("users")
+}
+
+model Owner {
+  id                    String    @id @default(cuid())
+  email                 String    @unique
+  password              String
+  name                  String
+  failedLoginAttempts   Int       @default(0)
+  lockedUntil           DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  refreshTokens         RefreshToken[]
+
+  @@map("owners")
+}
+
+model Client {
+  id              String   @id @default(cuid())
+  phone           String
+  name            String
+  email           String?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  businessId      String
+
+  business        Business        @relation(fields: [businessId], references: [id])
+  appointments    Appointment[]
+
+  @@unique([phone, businessId])
+  @@index([businessId])
+  @@map("clients")
+}
+
+model Service {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  duration    Int // in minutes
+  price       Float
+  color       String   @default("#3B82F6")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  businessId  String
+
+  business     Business      @relation(fields: [businessId], references: [id])
+  appointments Appointment[]
+
+  @@index([businessId])
+  @@map("services")
+}
+
+model Appointment {
+  id                  String            @id @default(cuid())
+  date                DateTime          @db.Date
+  startTime           String // HH:mm format
+  endTime             String // HH:mm format
+  status              AppointmentStatus @default(PENDING)
+  notes               String?
+  completedAt         DateTime? // When service completed
+  actualDuration      Int? // Custom duration set during approval
+  reminderSent        Boolean           @default(false)
+  rejectedAt          DateTime?
+  rejectionReason     String?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  businessId          String
+
+  clientId      String
+  client        Client   @relation(fields: [clientId], references: [id])
+  serviceId     String
+  service       Service  @relation(fields: [serviceId], references: [id])
+  assignedDoctorId String?
+  assignedDoctor   User?    @relation("AssignedDoctor", fields: [assignedDoctorId], references: [id])
+  createdByStaffId String?
+  createdByStaff   User?  @relation("CreatedByStaff", fields: [createdByStaffId], references: [id])
+  business      Business @relation(fields: [businessId], references: [id])
+
+  @@index([date])
+  @@index([clientId])
+  @@index([serviceId])
+  @@index([businessId])
+  @@index([assignedDoctorId])
+  @@index([status])
+  @@map("appointments")
+}
+
+model BlockedSlot {
+  id         String   @id @default(cuid())
+  date       DateTime @db.Date
+  startTime  String // HH:mm format
+  endTime    String // HH:mm format
+  reason     String?
+  createdAt  DateTime @default(now())
+  businessId String
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@index([date])
+  @@index([businessId])
+  @@map("blocked_slots")
+}
+
+model Settings {
+  id           String @id @default(cuid())
+  businessName String @default("My Business")
+  workStart    String @default("09:00")
+  workEnd      String @default("18:00")
+  lunchStart   String @default("13:00")
+  lunchEnd     String @default("14:00")
+  slotDuration Int    @default(30)
+  bufferTime   Int    @default(5)
+  businessId   String @unique
+
+  business Business @relation(fields: [businessId], references: [id])
+
+  @@map("settings")
+}
+
+// Work periods for flexible scheduling (multiple time ranges per day)
+model WorkPeriod {
+  id         String   @id @default(cuid())
+  dayOfWeek  Int // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+  startTime  String // HH:mm format
+  endTime    String // HH:mm format
+  isActive   Boolean  @default(true)
+  businessId String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId])
+  @@index([dayOfWeek])
+  @@map("work_periods")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  RECEPTIONIST
+  PROFESSIONAL
+}
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+// Feature flags for role-based feature control
+model Feature {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  description String?
+  category    String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  roleFeatures RoleFeature[]
+
+  @@index([category])
+  @@map("features")
+}
+
+// Role-specific feature permissions
+model RoleFeature {
+  id        String   @id @default(cuid())
+  role      Role
+  featureId String
+  feature   Feature  @relation(fields: [featureId], references: [id], onDelete: Cascade)
+  enabled   Boolean  @default(true)
+  businessId String
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([role, featureId, businessId])
+  @@index([businessId])
+  @@index([role])
+  @@map("role_features")
+}
+
+// Refresh tokens for secure token rotation
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userId    String?
+  ownerId   String?
+
+  user  User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  owner Owner?  @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([ownerId])
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+// Audit logging for security monitoring
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  ownerId   String?
+  action    String
+  resource  String
+  metadata  Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([ownerId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// WhatsApp Business Phone Number mapping
+model WhatsAppBusinessPhone {
+  id            String   @id @default(cuid())
+  phoneNumber   String   @unique
+  businessId    String   @unique
+  twilioSid     String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([phoneNumber])
+  @@map("whatsapp_business_phones")
+}
+
+// WhatsApp conversation state tracking
+model WhatsAppConversation {
+  id              String   @id @default(cuid())
+  whatsappPhone   String
+  businessId      String
+  state           String   @default("GREETING")
+  context         Json?
+  lastMessageAt   DateTime @updatedAt
+  createdAt       DateTime @default(now())
+
+  business Business              @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  messages WhatsAppMessage[]
+
+  @@unique([whatsappPhone, businessId])
+  @@index([whatsappPhone])
+  @@index([businessId])
+  @@index([lastMessageAt])
+  @@map("whatsapp_conversations")
+}
+
+// Message history for context and debugging
+model WhatsAppMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  role           String // "user" | "assistant" | "system"
+  content        String   @db.Text
+  createdAt      DateTime @default(now())
+
+  conversation WhatsAppConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+  @@index([createdAt])
+  @@map("whatsapp_messages")
+}
